@@ -1,0 +1,93 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512">
+  <!-- Background -->
+  <rect width="512" height="512" rx="90" fill="#1a1a1a"/>
+
+  <!-- Shadow on ground below — car is airborne -->
+  <ellipse cx="258" cy="454" rx="148" ry="11" fill="#dc2626" opacity="0.38"/>
+
+  <!-- ═══════════════════════════════════════════════════════
+       BUGGY: side-profile, nose right, 16° nose-up attitude
+       ═══════════════════════════════════════════════════════ -->
+  <g transform="translate(256,270) rotate(-16)">
+
+    <!-- ── REAR TIRE ── -->
+    <circle cx="-122" cy="30" r="77" fill="#f0f0f0"/>
+    <circle cx="-122" cy="30" r="57" fill="#1a1a1a"/>
+    <!-- hub -->
+    <circle cx="-122" cy="30" r="30" fill="#dc2626"/>
+    <!-- rim spokes -->
+    <line x1="-122" y1="1"  x2="-122" y2="59" stroke="#f0f0f0" stroke-width="5" opacity="0.45"/>
+    <line x1="-95"  y1="10" x2="-149" y2="50" stroke="#f0f0f0" stroke-width="5" opacity="0.45"/>
+    <line x1="-95"  y1="50" x2="-149" y2="10" stroke="#f0f0f0" stroke-width="5" opacity="0.45"/>
+    <!-- centre cap -->
+    <circle cx="-122" cy="30" r="11" fill="#f0f0f0"/>
+
+    <!-- ── FRONT TIRE ── -->
+    <circle cx="112" cy="34" r="60" fill="#f0f0f0"/>
+    <circle cx="112" cy="34" r="43" fill="#1a1a1a"/>
+    <!-- hub -->
+    <circle cx="112" cy="34" r="23" fill="#dc2626"/>
+    <!-- spokes -->
+    <line x1="112" y1="12" x2="112" y2="56" stroke="#f0f0f0" stroke-width="4" opacity="0.45"/>
+    <line x1="91"  y1="18" x2="133" y2="50" stroke="#f0f0f0" stroke-width="4" opacity="0.45"/>
+    <line x1="91"  y1="50" x2="133" y2="18" stroke="#f0f0f0" stroke-width="4" opacity="0.45"/>
+    <!-- centre cap -->
+    <circle cx="112" cy="34" r="8" fill="#f0f0f0"/>
+
+    <!-- ── CHASSIS PLATE (low floor between axles) ── -->
+    <rect x="-158" y="-7" width="312" height="44" rx="10" fill="#f0f0f0"/>
+
+    <!-- Suspension stubs -->
+    <line x1="-144" y1="22" x2="-122" y2="30" stroke="#f0f0f0" stroke-width="15" stroke-linecap="round"/>
+    <line x1="122"  y1="28" x2="112"  y2="34" stroke="#f0f0f0" stroke-width="12" stroke-linecap="round"/>
+
+    <!-- ── BODY SHELL ── -->
+    <path d="M -82,-7
+             C -110,-7 -120,-22 -114,-46
+             C -104,-70  -58,-86   -6,-93
+             C  34,-98   76,-92   104,-76
+             C  122,-63  132,-46  132,-26
+             C  132,-14  126,-7   112,-7 Z"
+          fill="#f0f0f0"/>
+
+    <!-- Cockpit / windscreen (dark) -->
+    <path d="M -3,-15
+             C  14,-36  46,-63   82,-71
+             C 103,-76  116,-62  114,-45
+             C  89,-31   50,-22   -3,-15 Z"
+          fill="#111111"/>
+
+    <!-- Red accent: rear body panel stripe -->
+    <path d="M -82,-7 C -95,-18 -100,-32 -96,-47
+             C -85,-52 -56,-55 -22,-56
+             L -22,-48 C -52,-47 -76,-44 -84,-38
+             C -88,-30 -84,-18 -76,-7 Z"
+          fill="#dc2626" opacity="0.8"/>
+
+    <!-- ── REAR WING ── -->
+    <!-- Inner pylon -->
+    <rect x="-106" y="-96"  width="14" height="92"  rx="4" fill="#f0f0f0"/>
+    <!-- Outer pylon -->
+    <rect x="-160" y="-82"  width="14" height="78"  rx="4" fill="#f0f0f0"/>
+    <!-- Wing main blade -->
+    <rect x="-196" y="-108" width="116" height="22" rx="6" fill="#f0f0f0"/>
+    <!-- End plate – outer (red accent) -->
+    <rect x="-200" y="-122" width="16"  height="46" rx="4" fill="#dc2626"/>
+    <!-- End plate – inner (red accent) -->
+    <rect x="-92"  y="-118" width="14"  height="40" rx="4" fill="#dc2626"/>
+
+    <!-- ── ANTENNA ── -->
+    <line x1="-34" y1="-93" x2="-54" y2="-192"
+          stroke="#f0f0f0" stroke-width="6" stroke-linecap="round"/>
+    <circle cx="-54" cy="-192" r="11" fill="#dc2626"/>
+
+    <!-- ── FRONT WING / NOSE ── -->
+    <path d="M 132,-7 L 178,9 L 178,30 L 132,37 Z" fill="#f0f0f0"/>
+    <!-- Front wing end plate (red) -->
+    <rect x="170" y="2" width="14" height="32" rx="3" fill="#dc2626"/>
+
+    <!-- ── REAR BUMPER ── -->
+    <path d="M -158,10 L -186,18 L -186,42 L -158,42 Z" fill="#f0f0f0"/>
+
+  </g>
+</svg>
