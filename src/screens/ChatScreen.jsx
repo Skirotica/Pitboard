@@ -1,7 +1,7 @@
 import { useState, useRef, useEffect } from 'react'
 import { useStore } from '../store'
 import { buildSystemPrompt, parseAIBlocks } from '../utils/buildContext'
-import { Send, Trash2, GitPullRequest, Loader } from 'lucide-react'
+import { Send, Trash2, GitPullRequest, Loader, Camera, X } from 'lucide-react'
 
 function MessageBubble({ msg }) {
   const isUser = msg.role === 'user'
@@ -14,6 +14,13 @@ function MessageBubble({ msg }) {
             : 'bg-white border border-gray-200 text-gray-800 rounded-bl-sm'
         }`}
       >
+        {msg.imagePreview && (
+          <img
+            src={msg.imagePreview}
+            alt="Setup sheet"
+            className="w-full max-h-48 object-contain rounded-xl mb-2 bg-black/10"
+          />
+        )}
         {msg.content}
         {msg.changesCount > 0 && (
           <div className="mt-2 pt-2 border-t border-black/10 text-[11px] font-medium opacity-80 flex items-center gap-1">
@@ -42,8 +49,11 @@ export default function ChatScreen() {
 
   const [input, setInput] = useState('')
   const [loading, setLoading] = useState(false)
+  const [pendingImage, setPendingImage] = useState(null)
+  // pendingImage: { preview: dataUrl, base64: string, mediaType: string }
   const bottomRef = useRef(null)
   const textareaRef = useRef(null)
+  const fileInputRef = useRef(null)
 
   const car = fleet.find(c => c.id === activeCarId)
   const history = chatHistory[activeCarId] ?? []
@@ -52,24 +62,71 @@ export default function ChatScreen() {
     bottomRef.current?.scrollIntoView({ behavior: 'smooth' })
   }, [history])
 
+  // Attach image from File object (from paste or file picker)
+  const attachImageFile = (file) => {
+    if (!file || !file.type.startsWith('image/')) return
+    const reader = new FileReader()
+    reader.onload = (e) => {
+      const dataUrl = e.target.result
+      const commaIdx = dataUrl.indexOf(',')
+      const base64 = dataUrl.slice(commaIdx + 1)
+      const mimeMatch = dataUrl.match(/data:(image\/\w+)/)
+      const mediaType = mimeMatch ? mimeMatch[1] : 'image/jpeg'
+      setPendingImage({ preview: dataUrl, base64, mediaType })
+    }
+    reader.readAsDataURL(file)
+  }
+
+  // Global paste listener — captures image paste anywhere on the chat screen
+  useEffect(() => {
+    const onPaste = (e) => {
+      const items = e.clipboardData?.items
+      if (!items) return
+      for (const item of items) {
+        if (item.type.startsWith('image/')) {
+          attachImageFile(item.getAsFile())
+          break
+        }
+      }
+    }
+    document.addEventListener('paste', onPaste)
+    return () => document.removeEventListener('paste', onPaste)
+  })
+
   const send = async (text) => {
     const trimmed = (text ?? input).trim()
-    if (!trimmed || loading || !activeCarId) return
+    const imageToSend = pendingImage
+    if (!trimmed && !imageToSend) return
+    if (loading || !activeCarId) return
 
     setInput('')
+    setPendingImage(null)
     setLoading(true)
 
-    addMessage(activeCarId, { role: 'user', content: trimmed })
+    // Default message when only an image is sent
+    const userText = trimmed || 'Please read this setup sheet and extract all the values into my setup.'
+
+    // Store message in history — preview URL for display, NOT base64 (keeps history small)
+    addMessage(activeCarId, { role: 'user', content: userText, imagePreview: imageToSend?.preview ?? null })
     addMessage(activeCarId, { role: 'assistant', content: '', loading: true })
 
     const systemPrompt = buildSystemPrompt(store)
-    const messages = [
-      ...(chatHistory[activeCarId] ?? [])
-        .filter(m => !m.loading)
-        .slice(-20) // keep last 20 for context window
-        .map(m => ({ role: m.role, content: m.content })),
-      { role: 'user', content: trimmed },
-    ]
+
+    // History messages are text-only — images aren't re-sent on follow-up turns
+    const historyMsgs = (chatHistory[activeCarId] ?? [])
+      .filter(m => !m.loading)
+      .slice(-20)
+      .map(m => ({ role: m.role, content: m.content }))
+
+    // Current message: include image as vision content block if attached
+    const currentContent = imageToSend
+      ? [
+          { type: 'image', source: { type: 'base64', media_type: imageToSend.mediaType, data: imageToSend.base64 } },
+          { type: 'text', text: userText },
+        ]
+      : userText
+
+    const messages = [...historyMsgs, { role: 'user', content: currentContent }]
 
     try {
       // Always route through the proxy server — pass the user's API key in the
@@ -184,27 +241,58 @@ export default function ChatScreen() {
       </div>
 
       {/* Input */}
-      <div className="flex-shrink-0 border-t border-gray-200 bg-white px-3 py-2.5 flex items-end gap-2">
-        <textarea
-          ref={textareaRef}
-          className="flex-1 rounded-xl border-gray-200 text-sm resize-none py-2.5 px-3 max-h-32 min-h-[44px]"
-          placeholder="Ask about your setup…"
-          rows={1}
-          value={input}
-          onChange={e => setInput(e.target.value)}
-          onKeyDown={handleKeyDown}
-          onInput={e => {
-            e.target.style.height = 'auto'
-            e.target.style.height = Math.min(e.target.scrollHeight, 128) + 'px'
-          }}
-        />
-        <button
-          onClick={() => send()}
-          disabled={!input.trim() || loading}
-          className="flex-shrink-0 w-10 h-10 rounded-xl bg-brand-500 text-gray-900 flex items-center justify-center disabled:opacity-40 transition-opacity"
-        >
-          {loading ? <Loader size={16} className="animate-spin" /> : <Send size={16} strokeWidth={2.5} />}
-        </button>
+      <div className="flex-shrink-0 border-t border-gray-200 bg-white">
+        {/* Pending image thumbnail */}
+        {pendingImage && (
+          <div className="px-3 pt-2 flex items-start gap-2">
+            <div className="relative inline-block">
+              <img src={pendingImage.preview} alt="Attached" className="h-16 w-auto rounded-lg object-cover border border-gray-200" />
+              <button
+                onClick={() => setPendingImage(null)}
+                className="absolute -top-1.5 -right-1.5 w-5 h-5 bg-gray-700 text-white rounded-full flex items-center justify-center"
+              >
+                <X size={10} />
+              </button>
+            </div>
+          </div>
+        )}
+        <div className="px-3 py-2.5 flex items-end gap-2">
+          {/* Camera / file picker button */}
+          <button
+            onClick={() => fileInputRef.current?.click()}
+            title="Attach setup sheet photo"
+            className="flex-shrink-0 w-10 h-10 rounded-xl border border-gray-200 text-gray-400 flex items-center justify-center hover:bg-gray-50 hover:text-gray-600"
+          >
+            <Camera size={16} />
+          </button>
+          <input
+            ref={fileInputRef}
+            type="file"
+            accept="image/*"
+            className="hidden"
+            onChange={e => { attachImageFile(e.target.files?.[0]); e.target.value = '' }}
+          />
+          <textarea
+            ref={textareaRef}
+            className="flex-1 rounded-xl border-gray-200 text-sm resize-none py-2.5 px-3 max-h-32 min-h-[44px]"
+            placeholder={pendingImage ? 'Ask about this setup sheet… (or send as-is)' : 'Ask about your setup…'}
+            rows={1}
+            value={input}
+            onChange={e => setInput(e.target.value)}
+            onKeyDown={handleKeyDown}
+            onInput={e => {
+              e.target.style.height = 'auto'
+              e.target.style.height = Math.min(e.target.scrollHeight, 128) + 'px'
+            }}
+          />
+          <button
+            onClick={() => send()}
+            disabled={(!input.trim() && !pendingImage) || loading}
+            className="flex-shrink-0 w-10 h-10 rounded-xl bg-brand-500 text-gray-900 flex items-center justify-center disabled:opacity-40 transition-opacity"
+          >
+            {loading ? <Loader size={16} className="animate-spin" /> : <Send size={16} strokeWidth={2.5} />}
+          </button>
+        </div>
       </div>
     </div>
   )

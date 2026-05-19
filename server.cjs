@@ -45,7 +45,7 @@ const app = express()
 const PORT = process.env.PORT || 3001
 
 app.use(cors())
-app.use(express.json())
+app.use(express.json({ limit: '12mb' }))
 
 // ── Helpers ───────────────────────────────────────────────────────────────────
 
@@ -133,67 +133,9 @@ function extractRaceLinks(html, baseUrl, transponder) {
   return links
 }
 
-// Scan visible page text for calendar dates and return them in order of appearance.
-// Used to label heat splits when a single race page covers multiple sessions.
-function extractPageDates(html) {
-  const text = stripTags(html).replace(/\s+/g, ' ')
-  const seen  = new Set()
-  const dates = []
-  // Matches "April 24", "April 24, 2026", "Apr 24", etc.
-  const re = /\b(January|February|March|April|May|June|July|August|September|October|November|December|Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Oct|Nov|Dec)\s+(\d{1,2})(?:,?\s+\d{4})?\b/gi
-  let m
-  while ((m = re.exec(text)) !== null) {
-    const key = `${m[1].slice(0, 3)} ${parseInt(m[2])}`
-    if (!seen.has(key)) { seen.add(key); dates.push(key) }
-  }
-  return dates
-}
-
-// Given an array of {lapNum, timeMs} entries, return the indices where a new
-// heat/session begins.  Two detection methods in priority order:
-//
-//   1. lapNum reset  — curr ≤ 3 while prev was meaningfully higher.
-//      Works when LiveRC stores lapNum in each lap object.
-//
-//   2. Cumulative time overflow  — when the running total of lap times
-//      exceeds MAX_HEAT_MS (5:30), the next lap starts a new heat.
-//      Kicks in only when total duration clearly suggests ≥ 2 heats (> 8 min).
-//      This handles pages where lapNum is absent or never resets.
-function detectHeatBoundaries(entries) {
-  const boundaries = [0]
-
-  // ── Method 1: lap-number reset ───────────────────────────────────────────────
-  const hasLapNums = entries.some(e => e.lapNum !== null)
-  if (hasLapNums) {
-    for (let i = 1; i < entries.length; i++) {
-      const prev = entries[i - 1].lapNum
-      const curr = entries[i].lapNum
-      if (prev !== null && curr !== null && curr <= 3 && prev > 4) {
-        boundaries.push(i)
-      }
-    }
-    if (boundaries.length > 1) return boundaries
-  }
-
-  // ── Method 2: cumulative lap-time overflow ───────────────────────────────────
-  const MAX_HEAT_MS  = 330000  // 5:30 — generous cap for a 5-min qualifier format
-  const MIN_TOTAL_MS = 480000  // 8:00 — below this, treat as a single heat/main
-  const totalMs = entries.reduce((s, e) => s + (e.timeMs ?? 0), 0)
-  console.log(`[liverc] boundary Method 2: totalMs=${(totalMs/1000).toFixed(1)}s, threshold=${MIN_TOTAL_MS/1000}s, entries=${entries.length}`)
-  if (totalMs > MIN_TOTAL_MS) {
-    let cumMs = 0
-    for (let i = 0; i < entries.length - 1; i++) {
-      cumMs += entries[i].timeMs ?? 0
-      if (cumMs > MAX_HEAT_MS) {
-        console.log(`[liverc] Method 2 split at lap index ${i + 1} (cumMs=${(cumMs/1000).toFixed(1)}s)`)
-        boundaries.push(i + 1)
-        cumMs = 0
-      }
-    }
-  }
-
-  return boundaries
-}
+// (Boundary detection and page-date extraction removed.
+//  Run separation is now page-level: each LiveRC result URL = one run.
+//  The client applies the >8:45 cumulative split as a safety net.)
 
 // Extract lap times from a race result page.
 // If transponder is provided, attempt to return only that driver's laps.
@@ -284,64 +226,28 @@ function extractDriverResults(html, transponder) {
               pos = ji
             }
 
-            console.log(`[liverc] lapEntries built: ${lapEntries.length} entries; first 3:`, JSON.stringify(lapEntries.slice(0, 3)))
-
-            // A/B/C-Main pages should never be time-split — a single main that happens
-            // to exceed 8 min (e.g. slow truck class) would otherwise be broken apart.
-            const isMainPage = /\b[abcd]-?\s*main\b/i.test(html)
-
-            // Detect heat/session boundaries by lap-number reset, then label splits
-            const boundaries = isMainPage ? [0] : detectHeatBoundaries(lapEntries)
-            console.log(`[liverc] isMainPage=${isMainPage} boundaries:`, boundaries)
-            const multiHeat  = boundaries.length > 1
-            const pageDates  = multiHeat ? extractPageDates(html) : []
-
-            // The page often has an event-start date at the top before the per-heat dates.
-            // Use the LAST (numHeats) dates so we skip the event header date and land on
-            // the actual race dates that appear near the results.
-            const numHeats  = boundaries.length
-            const heatDates = pageDates.slice(Math.max(0, pageDates.length - numHeats))
-
-            // Build run label for each boundary index
-            const heatLabel = (heatIdx) => {
-              const dateStr = heatDates[heatIdx] ?? null
-              return dateStr ? `${dateStr} · Q${heatIdx + 1}` : `Q${heatIdx + 1}`
-            }
-
-            // Assign each entry to its heat
-            const lapsByHeat = boundaries.map(() => [])
-            lapEntries.forEach((e, idx) => {
-              let heatIdx = 0
-              for (let h = boundaries.length - 1; h >= 0; h--) {
-                if (idx >= boundaries[h]) { heatIdx = h; break }
-              }
-              lapsByHeat[heatIdx].push(e)
-            })
-
-            // Flatten to a single laps array; tag subRun when multiple heats
-            const laps = lapsByHeat.flatMap((entries, heatIdx) =>
-              entries
-                .map((e, i) => ({
-                  lap:    e.lapNum ?? i + 1,
-                  timeMs: parseTimeToMs(e.time),
-                  flag:   null,
-                  note:   '',
-                  ...(multiHeat ? { subRun: heatLabel(heatIdx) } : {}),
-                }))
-                .filter(l => l.timeMs >= 3000 && l.timeMs <= 300000)
-            )
-            console.log(`[liverc] laps after filter: ${laps.length} (driver: ${driverName})`)
+            // Flat laps — one page = one run; client handles splitting if > 8:45
+            const laps = lapEntries
+              .map((e, i) => ({
+                lap:    e.lapNum ?? i + 1,
+                timeMs: parseTimeToMs(e.time),
+                flag:   null,
+                note:   '',
+              }))
+              .filter(l => l.timeMs >= 3000 && l.timeMs <= 300000)
+            console.log(`[liverc] Option A: ${laps.length} laps (driver: ${driverName}, tx: ${txId})`)
             if (laps.length >= 2) { racerLapsDrivers.push({ driver: driverName, transponder: txId, laps }); continue }
           }
         }
 
         // Option B: numbered lap keys — 'lap1': '18.832', 'lap2': '19.5', ...
+        // Document order (no sort) — one page = one run.
         const numberedLaps = [...objBody.matchAll(/'lap(\d+)'\s*:\s*'(\d{1,2}:\d{2}\.\d{1,3}|\d{1,2}\.\d{1,3})'/g)]
         if (numberedLaps.length >= 2) {
           const laps = numberedLaps
-            .sort((a, b) => parseInt(a[1]) - parseInt(b[1]))
-            .map((m, idx) => ({ lap: idx + 1, timeMs: parseTimeToMs(m[2]), flag: null, note: '' }))
+            .map(m => ({ lap: parseInt(m[1]), timeMs: parseTimeToMs(m[2]), flag: null, note: '' }))
             .filter(l => l.timeMs >= 3000 && l.timeMs <= 300000)
+          console.log(`[liverc] Option B: ${laps.length} laps (driver: ${driverName}, tx: ${txId})`)
           if (laps.length >= 2) { racerLapsDrivers.push({ driver: driverName, transponder: txId, laps }); continue }
         }
 
@@ -596,6 +502,83 @@ app.post('/api/chat', async (req, res) => {
   } catch (err) {
     console.error('[chat]', err.message)
     res.status(502).json({ error: err.message })
+  }
+})
+
+// ── Setup sheet OCR via Claude Vision ────────────────────────────────────────
+// Accepts a base64 image + list of visible field descriptors.
+// Returns { extracted: { [fieldKey]: value } } parsed from Claude's JSON output.
+app.post('/api/extract-setup', async (req, res) => {
+  const { imageBase64, mediaType, fields, apiKey: clientKey } = req.body
+  const apiKey = clientKey?.trim() || process.env.ANTHROPIC_API_KEY
+  if (!apiKey) return res.status(503).json({ error: 'No API key — add your Anthropic API key in Settings.' })
+  if (!imageBase64) return res.status(400).json({ error: 'imageBase64 required' })
+  if (!fields?.length) return res.status(400).json({ error: 'fields required' })
+
+  const fieldList = fields.map(f => {
+    let line = `"${f.key}": ${f.label}`
+    if (f.unit) line += ` (${f.unit})`
+    if (f.options?.length) line += ` [options: ${f.options.join(' | ')}]`
+    return line
+  }).join('\n')
+
+  try {
+    const response = await fetch('https://api.anthropic.com/v1/messages', {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        'x-api-key': apiKey,
+        'anthropic-version': '2023-06-01',
+      },
+      body: JSON.stringify({
+        model: process.env.ANTHROPIC_MODEL || 'claude-sonnet-4-6',
+        max_tokens: 1024,
+        messages: [{
+          role: 'user',
+          content: [
+            {
+              type: 'image',
+              source: { type: 'base64', media_type: mediaType || 'image/jpeg', data: imageBase64 },
+            },
+            {
+              type: 'text',
+              text: `This is an RC car setup sheet. Extract every value you can clearly read and return them as a single JSON object.
+
+Use these exact field keys — only include fields where you can clearly read a value:
+${fieldList}
+
+Rules:
+- Return ONLY a valid JSON object, no explanation or markdown
+- For toggle fields with listed options, use the exact option text shown in [brackets]
+- For numeric fields, return the number as a string (e.g. "3.5")
+- For text fields, return the value as written on the sheet
+- If a value is ambiguous or illegible, omit that key
+
+Example: {"rideHeightF":"3.5","camberF":"-1.5","springsF":"Yellow","shockOilF":"35"}`,
+            },
+          ],
+        }],
+      }),
+    })
+
+    if (!response.ok) {
+      const err = await response.json().catch(() => ({}))
+      throw new Error(err.error?.message ?? `Anthropic API error ${response.status}`)
+    }
+
+    const data = await response.json()
+    const text = data.content?.[0]?.text ?? ''
+    console.log('[extract-setup] raw:', text.slice(0, 300))
+
+    const jsonMatch = text.match(/\{[\s\S]*\}/)
+    if (!jsonMatch) return res.status(422).json({ error: 'No JSON found in response', raw: text })
+
+    const extracted = JSON.parse(jsonMatch[0])
+    console.log('[extract-setup] extracted keys:', Object.keys(extracted).length)
+    res.json({ extracted })
+  } catch (err) {
+    console.error('[extract-setup]', err.message)
+    res.status(500).json({ error: err.message })
   }
 })
 

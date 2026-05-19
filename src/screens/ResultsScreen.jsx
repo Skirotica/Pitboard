@@ -102,13 +102,27 @@ export default function ResultsScreen() {
   const findMyDriver = (drivers) => {
     const livercName = (identityCar?.livercName || identityCar?.driver || '').toLowerCase().trim()
     const transponder = (identityCar?.transponder || '').trim()
-    return drivers.find(d => {
-      const dn = (d.driver || '').toLowerCase()
-      const dt = (d.transponder || '').trim()
-      if (transponder && dt && dt === transponder) return true
-      if (livercName && dn.includes(livercName)) return true
-      return false
-    }) || (drivers.length === 1 ? drivers[0] : null)
+
+    // 1. Both match — most specific, avoids false positives when names overlap
+    if (transponder && livercName) {
+      const both = drivers.find(d =>
+        (d.transponder || '').trim() === transponder &&
+        (d.driver || '').toLowerCase().includes(livercName)
+      )
+      if (both) return both
+    }
+    // 2. Transponder only
+    if (transponder) {
+      const byTx = drivers.find(d => (d.transponder || '').trim() === transponder)
+      if (byTx) return byTx
+    }
+    // 3. Name only
+    if (livercName) {
+      const byName = drivers.find(d => (d.driver || '').toLowerCase().includes(livercName))
+      if (byName) return byName
+    }
+    // 4. Single driver on the page — unambiguous
+    return drivers.length === 1 ? drivers[0] : null
   }
 
   const pickDriver = (entry, url) => {
@@ -175,7 +189,29 @@ export default function ResultsScreen() {
 
   const loadSelectedRaces = async () => {
     if (!selectedRaces.length) return
-    const picks = racePicker.filter(r => selectedRaces.includes(r.url))
+    const isMain = (label) => /\b[abcd]-?\s*main\b/i.test(label)
+
+    // Extract the primary numeric ID from a LiveRC URL for chronological sorting.
+    // Rocky Mountain LiveRC uses ?p=view_heat_sheet&id=XXXXXXXX — IDs increase over
+    // time, so ascending sort = chronological order.
+    const getRaceNum = (url) => {
+      // Match any param ending in "id=" (covers id=, race_id=, round_id=, heat_id=, etc.)
+      const qm = url.match(/[?&](?:\w+_)?id=(\d+)/i)
+      if (qm) return parseInt(qm[1])
+      // Fallback: last numeric path segment (e.g. /results/view_race_result/12345/)
+      const pm = url.match(/\/(\d+)\/?(?:[?#]|$)/)
+      return pm ? parseInt(pm[1]) : 0
+    }
+
+    const picks = racePicker
+      .filter(r => selectedRaces.includes(r.url))
+      .sort((a, b) => {
+        const aMain = isMain(a.label) ? 1 : 0
+        const bMain = isMain(b.label) ? 1 : 0
+        if (aMain !== bMain) return aMain - bMain  // qualifiers (0) before mains (1)
+        if (aMain === 0) return getRaceNum(a.url) - getRaceNum(b.url)  // qualifiers: chronological
+        return 0  // mains: preserve original order among themselves
+      })
     setRacePicker(null)
     setSelectedRaces([])
     setRaceFilter('')
@@ -185,7 +221,38 @@ export default function ResultsScreen() {
 
     const allLaps = []
     const unmatchedRaces = []
-    let knownDriverName = null  // once we match a driver, use their name for all remaining races
+    let sessionDriverName = null
+    let qualN = 0  // sequential qualifier counter — never reset, never reused
+
+    // Cumulative-time constants for splitting a page that holds > 1 heat
+    const MAX_RUN_MS  = 525000  // 8:45 — above this a page almost certainly has 2+ heats
+    const MAX_HEAT_MS = 310000  // 5:10 — budget per heat before advancing the counter
+
+    // Push laps into allLaps, splitting by cumulative time if the page is too long.
+    // Labels are purely sequential (Qualifier Round N) — LiveRC race names are never used.
+    const pushLaps = (laps, runLabel) => {
+      laps.forEach(l => allLaps.push({ ...l, run: runLabel }))
+    }
+
+    const pushQualifier = (laps) => {
+      const totalMs = laps.reduce((s, l) => s + (l.timeMs ?? 0), 0)
+      if (totalMs <= MAX_RUN_MS) {
+        pushLaps(laps, `Qualifier Round ${++qualN}`)
+        return
+      }
+      // Page spans multiple heats — split by cumulative time, each gets its own round
+      let cum = 0, bucket = []
+      for (const l of laps) {
+        if (cum > MAX_HEAT_MS && bucket.length) {
+          pushLaps(bucket, `Qualifier Round ${++qualN}`)
+          bucket = []
+          cum = 0
+        }
+        bucket.push(l)
+        cum += l.timeMs ?? 0
+      }
+      if (bucket.length) pushLaps(bucket, `Qualifier Round ${++qualN}`)
+    }
 
     for (const race of picks) {
       try {
@@ -198,26 +265,21 @@ export default function ResultsScreen() {
         const data = await res.json()
         if (!data.drivers?.length) continue
 
-        // Once a driver is identified, use their name for all subsequent races so we
-        // don't prompt again for heats where auto-match also works.
-        let entry = knownDriverName
-          ? (data.drivers.find(d => (d.driver || '').toLowerCase().includes(knownDriverName.toLowerCase())) ?? null)
-          : findMyDriver(data.drivers)
+        // Match by transponder + name, then transponder, then name — never carry across heats
+        const entry = findMyDriver(data.drivers)
 
         if (entry) {
-          if (!knownDriverName) knownDriverName = entry.driver
-          entry.laps.forEach(l => allLaps.push({
-            ...l,
-            // If the server already detected multiple heats within this page and
-            // tagged individual laps with a subRun label, use that (e.g. "Apr 24 · Q1").
-            // Otherwise fall back to the race-picker label (e.g. "Round 3 A-Main").
-            run: l.subRun ?? race.label,
-          }))
+          if (!sessionDriverName) sessionDriverName = entry.driver
+          const mainMatch = isMain(race.label) ? race.label.match(/\b([abcd])-?\s*main\b/i) : null
+          if (mainMatch) {
+            // Main events keep a descriptive label (A Main, B Main…) but never a LiveRC race name
+            pushLaps(entry.laps, `${mainMatch[1].toUpperCase()} Main`)
+          } else {
+            pushQualifier(entry.laps)
+          }
         } else if (data.drivers.length > 1) {
-          // Driver not in this heat/race — save for potential picker prompt
           unmatchedRaces.push({ drivers: data.drivers, label: race.label })
         }
-        // single-driver race with no match: silently skip (race was empty/DNS)
       } catch { /* skip */ }
     }
 
@@ -230,7 +292,7 @@ export default function ResultsScreen() {
         laps: allLaps.map((l, i) => ({ ...l, lap: i + 1 })),
         url: picks.map(r => r.url).join(','),
         rawText: '',
-        driverName: knownDriverName || identityCar?.livercName || identityCar?.driver || '',
+        driverName: sessionDriverName || identityCar?.livercName || identityCar?.driver || '',
         eventName: picks.length === 1 ? picks[0].label : '',
       })
       return
@@ -244,10 +306,13 @@ export default function ResultsScreen() {
         _onPick: async (chosen) => {
           setDriverPicker(null)
           const resumedLaps = []
-          chosen.laps.forEach(l => resumedLaps.push({ ...l, run: l.subRun ?? first.label }))
+          chosen.laps.forEach(l => resumedLaps.push({ ...l, run: `Qualifier Round ${++qualN}` }))
           for (const ur of unmatchedRaces.slice(1)) {
-            const match = ur.drivers.find(dd => (dd.driver || '').toLowerCase().includes((chosen.driver || '').toLowerCase()))
-            if (match) match.laps.forEach(l => resumedLaps.push({ ...l, run: l.subRun ?? ur.label }))
+            const match = ur.drivers.find(dd =>
+            (identityCar?.transponder && dd.transponder === identityCar.transponder) ||
+            (chosen.driver && (dd.driver || '').toLowerCase() === (chosen.driver || '').toLowerCase())
+          )
+            if (match) match.laps.forEach(l => resumedLaps.push({ ...l, run: `Qualifier Round ${++qualN}` }))
           }
           if (resumedLaps.length) {
             createSession({
